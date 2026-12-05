@@ -127,6 +127,7 @@ open build/bin/sbomapp.app
 | yarn classic (v1) | 〃 | `resolutions` 추가 | `yarn install --ignore-scripts` |
 | pnpm | 〃 | `pnpm.overrides` 추가 | `pnpm install --lockfile-only --ignore-scripts` |
 | Go | `go get 모듈@버전` | 〃 | `go mod tidy` |
+| Go 표준 라이브러리 | `go mod edit -toolchain=goX.Y.Z` (`go` 지시어는 그대로) | – | `go mod tidy` |
 | poetry | `poetry add 이름<제약> --lock` (그룹 유지: `--group dev`) | `poetry update 이름 --lock` (상위 패키지 제약 범위 내) | `--lock`이 lock만 갱신 |
 | uv | `uv add 이름<제약> --no-sync` (`--group`·`--optional` 유지) | `uv lock --upgrade-package 이름==버전` | `--no-sync`로 설치 없이 lock만 갱신 |
 | pipenv | `Pipfile` 제약 직접 수정 후 `pipenv upgrade 이름 --lock-only` | `pipenv upgrade 이름 --lock-only` (상위 패키지 제약 범위 내) | `--lock-only`로 설치 없이 해당 패키지만 다시 고정 |
@@ -286,7 +287,7 @@ jq -r '.findings[] | select(.package.direct and .majorBump) | "\(.package.name) 
 | `package-lock.json` | lockfileVersion 1, 2, 3 | ✓ | ✓ |
 | `yarn.lock` | classic(v1), berry(v2+) — `workspace:`·`link:`·`patch:` 항목 제외 | ✓ (package.json 기준) | ✓ (devDependencies 기준) |
 | `pnpm-lock.yaml` | lockfileVersion 5.x, 6.x, 9.x — 워크스페이스 importer 포함 | ✓ | ✓ |
-| `go.mod` | `require`(`// indirect` 구분), 같은 모듈 `replace` 반영 | ✓ | – |
+| `go.mod` | `require`(`// indirect` 구분), 같은 모듈 `replace` 반영, `go`·`toolchain` 지시어 → 표준 라이브러리(`stdlib`) | ✓ | – |
 | `poetry.lock` | Poetry 1.x(`category`), 2.x(`groups`) — 로컬 경로 의존성 제외 | ✓ (pyproject.toml 기준) | ✓ |
 | `uv.lock` | uv lock v1 — 워크스페이스 멤버 포함, 로컬 경로 의존성 제외 | ✓ | ✓ (dev에서만 도달 가능한 패키지) |
 | `Pipfile.lock` | pipfile-spec 6 — `default`·`develop`·사용자 정의 카테고리, git·경로 의존성 제외 | ✓ (Pipfile 기준) | ✓ (`default` 밖의 카테고리) |
@@ -304,6 +305,7 @@ jq -r '.findings[] | select(.package.direct and .majorBump) | "\(.package.name) 
 - **yarn classic**에는 lock만 갱신하는 모드가 없어서 `node_modules`가 생성됩니다.
 - **Python**: poetry에서 표 형식(`{version = ..., markers = ...}`)으로 선언된 의존성은 정보 손실을 막기 위해 자동 수정하지 않습니다. poetry에는 간접 의존성을 강제하는 기능이 없어 상위 패키지 제약 안에서만 올립니다.
 - **pipenv**에도 간접 의존성을 강제하는 기능(override)이 없습니다. 간접 의존성을 `Pipfile`에 직접 선언해 강제하면 영구적인 최상위 고정이 생겨 이후 상위 패키지 업그레이드를 막을 수 있으므로, `Pipfile`은 건드리지 않고 `pipenv upgrade 이름 --lock-only`로 상위 패키지 제약 안에서만 올립니다(`--lock-only`에서는 `이름==버전`을 줘도 그 버전에 고정되지 않고 허용 범위의 최신 버전이 선택됩니다). 못 올렸으면 원인을 알려 주니 상위 패키지를 먼저 수정하세요. 이렇게 올린 간접 의존성은 `Pipfile`에 기록되지 않으므로 나중에 `pipenv lock`으로 전체를 다시 풀면 그때의 해석 결과를 따릅니다. `pipenv upgrade` 명령이 있는 pipenv(2023.7 이상)가 필요하며, lock을 풀 때 pipenv가 가상환경을 만들 수 있습니다(패키지는 설치하지 않음). git·경로로 지정된 의존성은 자동 수정하지 않습니다.
+- **Go 표준 라이브러리**는 `go.mod`의 `go`·`toolchain` 지시어 중 높은 버전을 기준으로 검사합니다. 실제 빌드에 쓰는 Go가 이보다 새 버전이면 이미 해결된 취약점이 표시될 수 있습니다. 수정은 `toolchain` 지시어를 올려 Go 1.21+가 빌드 시 그 버전 이상을 쓰도록 강제하는 방식입니다. CI 등에서 `GOTOOLCHAIN=local`로 고정 버전을 쓰면 그 환경의 Go를 직접 올려야 합니다.
 - yarn PnP의 `.pnp.cjs`, `pnpm-workspace.yaml`의 `overrides`는 다루지 않습니다.
 - 간접 의존성 강제(`overrides`/`resolutions`)는 해당 패키지의 **모든 사용처**에 적용됩니다. 메이저 버전이 다른 사본이 함께 쓰이는 경우 호환성을 확인하세요.
 - 취약점 조회에 인터넷 연결(api.osv.dev)이 필요합니다.
