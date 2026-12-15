@@ -263,6 +263,9 @@ func (PyprojectCheck) Parse(absPath, relPath string) (ParseResult, error) {
 	if len(readPyproject(absPath)) == 0 {
 		return ParseResult{}, nil // tool config only (black, ruff, ...)
 	}
+	if reqs, err := readPipfile(dir); err != nil || len(reqs) > 0 {
+		return ParseResult{}, nil // a pipenv project: PipfileCheck reports it
+	}
 	matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt"))
 	if len(matches) > 0 {
 		return ParseResult{}, nil // pinned versions come from requirements files
