@@ -4,20 +4,90 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"sbomapp/internal/sbom"
 )
 
-// pipenvEnv keeps pipenv non-interactive (no prompts, no spinner).
-var pipenvEnv = []string{"PIPENV_YES=1", "PIPENV_NOSPIN=1"}
+// pipenvEnv keeps pipenv non-interactive (no prompts, no spinner) and
+// pinned to this project: the Pipfile is given explicitly (a PIPENV_PIPFILE
+// in the user's environment must not redirect it), an activated virtualenv
+// is ignored, and pipenv must not start installing a Python through pyenv
+// or asdf (PIPENV_YES would otherwise accept that prompt).
+func pipenvEnv(pipfilePath string) []string {
+	return []string{
+		"PIPENV_YES=1", "PIPENV_NOSPIN=1",
+		"PIPENV_PIPFILE=" + pipfilePath,
+		"PIPENV_IGNORE_VIRTUALENVS=1",
+		"PIPENV_DONT_USE_PYENV=1", "PIPENV_DONT_USE_ASDF=1",
+	}
+}
 
 // pipenvUpgrade re-resolves one package in Pipfile.lock only. pipenv picks
 // the newest version allowed by the Pipfile and the other locked packages
 // (with --lock-only a "name==X" argument does not pin X), leaves the Pipfile
 // untouched and keeps every unrelated pin, unlike `pipenv lock`, which
 // re-resolves the whole lock.
-func pipenvUpgrade(name string) []string { return []string{"upgrade", name, "--lock-only"} }
+//
+// categories are the lock categories to update. Without them pipenv
+// 2023.x only updates "default" and would add a dev-only package there.
+func pipenvUpgrade(name string, categories []string) []string {
+	args := []string{"upgrade", name, "--lock-only"}
+	if len(categories) > 0 {
+		args = append(args, "--categories", strings.Join(categories, ","))
+	}
+	return args
+}
+
+// pipenvCategories are the lock categories to update for r: those that pin
+// it now plus, for a direct dependency, those of its Pipfile declarations.
+// "default" comes first: pipenv resolves the categories in the given order
+// and constrains the others by default's result.
+func pipenvCategories(lock []byte, decls []sbom.PyRequirement, r Request) ([]string, error) {
+	cats, _ := sbom.PipfileLockCategories(lock, r.Name)
+	if r.Direct {
+		want := sbom.NormalizePyPIName(r.Name)
+		for _, d := range decls {
+			if c := sbom.PipenvLockCategory(d.Section); d.Name == want && !slices.Contains(cats, c) {
+				cats = append(cats, c)
+			}
+		}
+	}
+	slices.SortStableFunc(cats, func(a, b string) int {
+		switch {
+		case a == b:
+			return 0
+		case a == "default":
+			return -1
+		case b == "default":
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	for _, c := range cats {
+		// pipenv splits --categories on commas and spaces
+		if strings.ContainsAny(c, ", \t|") {
+			return nil, fmt.Errorf("pipenv 카테고리 이름 %q에 쉼표·공백이 있어 자동 수정하지 않습니다", c)
+		}
+	}
+	return cats, nil
+}
+
+// pipenvFailure explains a failed pipenv run from its output.
+func pipenvFailure(out string, direct bool) string {
+	msg := "pipenv 실행 실패 (명령 로그 참고)"
+	switch {
+	case strings.Contains(out, "명령을 찾을 수 없습니다"):
+		return msg + " — pipenv가 설치되어 있지 않거나 PATH에 없습니다"
+	case strings.Contains(out, "No such command") || strings.Contains(out, "No such option") ||
+		strings.Contains(out, "invalid choice") || strings.Contains(out, "unrecognized arguments"):
+		return msg + " — pipenv upgrade --lock-only --categories를 지원하는 pipenv(2023.7 이상)가 필요합니다"
+	case !direct:
+		return msg + " — " + parentConstraintNote
+	}
+	return msg
+}
 
 // fixPipenv upgrades packages of a pipenv project.
 //
@@ -51,7 +121,13 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 	for _, i := range directFirst(g) {
 		r := g[i]
 		results[i].Request = r
-		args := pipenvUpgrade(r.Name)
+		prevLock, _ := os.ReadFile(lockPath)
+		cats, err := pipenvCategories(prevLock, decls, r)
+		if err != nil {
+			results[i].Message = err.Error()
+			continue
+		}
+		args := pipenvUpgrade(r.Name, cats)
 		cmd := "pipenv " + strings.Join(args, " ")
 		how := "간접 의존성: " + cmd
 		edited := text
@@ -71,12 +147,8 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 		case r.Direct:
 			how = cmd // marked direct but not in the Pipfile: upgrade within ranges
 		}
-		prevLock, _ := os.ReadFile(lockPath)
-		if _, err := ws.Run(dir, pipenvEnv, "pipenv", args...); err != nil {
-			results[i].Message = "pipenv 실행 실패 (명령 로그 참고)"
-			if !r.Direct {
-				results[i].Message += " — " + parentConstraintNote
-			}
+		if out, err := ws.Run(dir, pipenvEnv(pipfilePath), "pipenv", args...); err != nil {
+			results[i].Message = pipenvFailure(out, r.Direct)
 			// Undo this package only; earlier successful steps stay.
 			_ = os.WriteFile(pipfilePath, []byte(text), 0o644)
 			if prevLock != nil {

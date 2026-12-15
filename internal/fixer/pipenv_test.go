@@ -161,14 +161,14 @@ func TestPythonFixer_PipenvDirectBeforeTransitive(t *testing.T) {
 	run := &fakeRunner{handle: func(dir, cmd string) error {
 		pf, _ := os.ReadFile(filepath.Join(dir, "Pipfile"))
 		switch cmd {
-		case "pipenv upgrade requests --lock-only":
+		case "pipenv upgrade requests --lock-only --categories default":
 			if !strings.Contains(string(pf), `requests = "==2.33.0"`) {
 				return errors.New("Pipfile must be rewritten before pipenv runs")
 			}
 			return os.WriteFile(filepath.Join(dir, "Pipfile.lock"), []byte(pipfileLockWith("2.33.0", "1.23", "7.0.0")), 0o644)
-		case "pipenv upgrade pytest --lock-only":
+		case "pipenv upgrade pytest --lock-only --categories develop":
 			return os.WriteFile(filepath.Join(dir, "Pipfile.lock"), []byte(pipfileLockWith("2.33.0", "1.23", "7.2.6")), 0o644)
-		case "pipenv upgrade urllib3 --lock-only":
+		case "pipenv upgrade urllib3 --lock-only --categories default,develop":
 			return os.WriteFile(filepath.Join(dir, "Pipfile.lock"), []byte(pipfileLockWith("2.33.0", "2.8.0", "7.2.6")), 0o644)
 		}
 		return errors.New("unexpected " + cmd)
@@ -179,7 +179,7 @@ func TestPythonFixer_PipenvDirectBeforeTransitive(t *testing.T) {
 		{Ecosystem: "PyPI", Name: "requests", CurrentVersion: "2.19.0", TargetVersion: "2.33.0", Manifest: "api/Pipfile.lock", Direct: true},
 		{Ecosystem: "PyPI", Name: "pytest", CurrentVersion: "7.0.0", TargetVersion: "7.2.6", Manifest: "api/Pipfile.lock", Direct: true},
 	}, nil)
-	want := []string{"pipenv upgrade requests --lock-only", "pipenv upgrade pytest --lock-only", "pipenv upgrade urllib3 --lock-only"}
+	want := []string{"pipenv upgrade requests --lock-only --categories default", "pipenv upgrade pytest --lock-only --categories develop", "pipenv upgrade urllib3 --lock-only --categories default,develop"}
 	if !reflect.DeepEqual(run.calls, want) {
 		t.Errorf("calls = %v, want %v", run.calls, want)
 	}

@@ -15,7 +15,9 @@ import (
 // returns the new Pipfile text plus the sections and specs it wrote.
 func pipfileUpgrade(text string, decls []sbom.PyRequirement, name, target string) (string, []string, error) {
 	want := sbom.NormalizePyPIName(name)
+	orig := text
 	var changes []string
+	specs := map[string]string{} // section → written spec
 	for _, d := range decls {
 		if d.Name != want {
 			continue
@@ -30,12 +32,49 @@ func pipfileUpgrade(text string, decls []sbom.PyRequirement, name, target string
 		if text, err = setPipfileVersion(text, d.Section, want, spec); err != nil {
 			return "", nil, err
 		}
+		specs[d.Section] = spec
 		changes = append(changes, fmt.Sprintf("[%s] %q", d.Section, spec))
 	}
 	if len(changes) == 0 {
 		return "", nil, fmt.Errorf("Pipfile에서 %s 선언을 찾지 못했습니다", name)
 	}
+	if err := checkPipfileRewrite(orig, text, want, specs); err != nil {
+		return "", nil, err
+	}
 	return text, changes, nil
+}
+
+// checkPipfileRewrite re-parses the rewritten Pipfile and makes sure that
+// exactly the target declarations changed, and only their version. The
+// rewrite is line based, so this catches edits that broke the TOML or hit
+// the wrong place (a multi-line string, a key spelled twice).
+func checkPipfileRewrite(orig, text, name string, specs map[string]string) error {
+	refuse := func(why string) error {
+		return fmt.Errorf("Pipfile의 %s 선언을 안전하게 고치지 못해 자동 수정하지 않습니다 (%s). 직접 수정하세요", name, why)
+	}
+	before, err := sbom.ParsePipfile([]byte(orig))
+	if err != nil {
+		return refuse("수정 전 TOML 파싱 실패: " + err.Error())
+	}
+	after, err := sbom.ParsePipfile([]byte(text))
+	if err != nil {
+		return refuse("수정 후 TOML 파싱 실패: " + err.Error())
+	}
+	if len(after) != len(before) {
+		return refuse("선언 개수가 달라짐")
+	}
+	for i, b := range before {
+		a := after[i]
+		if b.Name == name {
+			if spec, ok := specs[b.Section]; ok {
+				b.Spec = spec
+			}
+		}
+		if a != b {
+			return refuse(fmt.Sprintf("[%s] %s 선언이 예상과 다름", a.Section, a.Name))
+		}
+	}
+	return nil
 }
 
 var (
