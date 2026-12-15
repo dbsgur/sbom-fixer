@@ -130,12 +130,12 @@ open build/bin/sbomapp.app
 | Go 표준 라이브러리 | `go mod edit -toolchain=goX.Y.Z` (`go` 지시어는 그대로) | – | `go mod tidy` |
 | poetry | `poetry add 이름<제약> --lock` (그룹 유지: `--group dev`) | `poetry update 이름 --lock` (상위 패키지 제약 범위 내) | `--lock`이 lock만 갱신 |
 | uv | `uv add 이름<제약> --no-sync` (`--group`·`--optional` 유지) | `uv lock --upgrade-package 이름==버전` | `--no-sync`로 설치 없이 lock만 갱신 |
-| pipenv | `Pipfile` 제약 직접 수정 후 `pipenv upgrade 이름 --lock-only` | `pipenv upgrade 이름 --lock-only` (상위 패키지 제약 범위 내) | `--lock-only`로 설치 없이 해당 패키지만 다시 고정 |
+| pipenv | `Pipfile` 제약 직접 수정 후 `pipenv upgrade 이름 --lock-only --categories 카테고리` | `pipenv upgrade 이름 --lock-only --categories 카테고리` (상위 패키지 제약 범위 내) | `--lock-only`로 설치 없이 해당 패키지만 다시 고정 |
 | requirements | `requirements*.txt`의 `==버전` 교체 (extras·마커·주석 유지) | – | – (가상환경에서 `pip install -r`로 재설치 필요) |
 
 - 설치 스크립트는 실행하지 않습니다(`--ignore-scripts`).
 - **poetry/uv**는 기존 선언의 제약 형식(`==`·`~=`·`^`·`~`, 그 외는 `>=`)과 extras(`[socks]`)·환경 마커를 유지합니다. 직접 의존성을 먼저 올린 뒤 간접 의존성을 처리해서, 상위 패키지(requests) 업그레이드로 풀린 하위 패키지(urllib3)까지 한 번에 올라갑니다. 상위 제약 때문에 못 올리면 강제하지 않고 원인을 알려 줍니다.
-- **pipenv**는 `Pipfile`을 앱이 직접 고칩니다. 문자열(`"==2.19.0"`)·인라인 표(`{version = ..., extras = [...]}`)·`[packages.이름]` 표 형식과 따옴표·주석·extras·마커를 그대로 두고 버전 제약만 바꾸며(규칙은 poetry/uv와 동일), 같은 패키지가 `[packages]`와 `[dev-packages]`에 모두 있으면 둘 다 올립니다. lock은 전체를 다시 푸는 `pipenv lock` 대신 `pipenv upgrade --lock-only`로 해당 패키지만 다시 고정하므로 관련 없는 패키지 버전은 바뀌지 않습니다.
+- **pipenv**는 `Pipfile`을 앱이 직접 고칩니다. 문자열(`"==2.19.0"`)·인라인 표(`{version = ..., extras = [...]}`)·`[packages.이름]` 표 형식과 따옴표·주석·extras·마커를 그대로 두고 버전 제약만 바꾸며(규칙은 poetry/uv와 동일), 같은 패키지가 `[packages]`와 `[dev-packages]`에 모두 있으면 둘 다 올립니다. lock은 전체를 다시 푸는 `pipenv lock` 대신 `pipenv upgrade --lock-only`로 해당 패키지만 다시 고정하므로 관련 없는 패키지 버전은 바뀌지 않습니다. 이때 `--categories`로 그 패키지가 있는 lock 카테고리(`default`·`develop`·사용자 정의)만 지정해, dev 전용 패키지가 운영용 `default`에 끼어들지 않게 합니다. 줄 단위로 고친 `Pipfile`은 다시 파싱해 대상 버전만 바뀌었는지 확인하고, 아니면 고치지 않고 알려 줍니다.
 - `package.json`의 `packageManager`(예: `"pnpm@9.15.0"`)에 버전이 고정돼 있으면 corepack으로 **그 버전을 그대로** 실행합니다. yarn berry lock에는 전역 yarn classic을 쓰지 않고, pnpm은 lockfile 버전에 맞는 메이저(5.x→7, 6.x→8, 9.x→9)를 써서 lock 형식이 바뀌지 않게 합니다.
 
 ### 6. 수정 결과 확인
@@ -304,7 +304,7 @@ jq -r '.findings[] | select(.package.direct and .majorBump) | "\(.package.name) 
 
 - **yarn classic**에는 lock만 갱신하는 모드가 없어서 `node_modules`가 생성됩니다.
 - **Python**: poetry에서 표 형식(`{version = ..., markers = ...}`)으로 선언된 의존성은 정보 손실을 막기 위해 자동 수정하지 않습니다. poetry에는 간접 의존성을 강제하는 기능이 없어 상위 패키지 제약 안에서만 올립니다.
-- **pipenv**에도 간접 의존성을 강제하는 기능(override)이 없습니다. 간접 의존성을 `Pipfile`에 직접 선언해 강제하면 영구적인 최상위 고정이 생겨 이후 상위 패키지 업그레이드를 막을 수 있으므로, `Pipfile`은 건드리지 않고 `pipenv upgrade 이름 --lock-only`로 상위 패키지 제약 안에서만 올립니다(`--lock-only`에서는 `이름==버전`을 줘도 그 버전에 고정되지 않고 허용 범위의 최신 버전이 선택됩니다). 못 올렸으면 원인을 알려 주니 상위 패키지를 먼저 수정하세요. 이렇게 올린 간접 의존성은 `Pipfile`에 기록되지 않으므로 나중에 `pipenv lock`으로 전체를 다시 풀면 그때의 해석 결과를 따릅니다. `pipenv upgrade` 명령이 있는 pipenv(2023.7 이상)가 필요하며, lock을 풀 때 pipenv가 가상환경을 만들 수 있습니다(패키지는 설치하지 않음). git·경로로 지정된 의존성은 자동 수정하지 않습니다.
+- **pipenv**에도 간접 의존성을 강제하는 기능(override)이 없습니다. 간접 의존성을 `Pipfile`에 직접 선언해 강제하면 영구적인 최상위 고정이 생겨 이후 상위 패키지 업그레이드를 막을 수 있으므로, `Pipfile`은 건드리지 않고 `pipenv upgrade 이름 --lock-only`로 상위 패키지 제약 안에서만 올립니다(`--lock-only`에서는 `이름==버전`을 줘도 그 버전에 고정되지 않고 허용 범위의 최신 버전이 선택됩니다). 못 올렸으면 원인을 알려 주니 상위 패키지를 먼저 수정하세요. 이렇게 올린 간접 의존성은 `Pipfile`에 기록되지 않으므로 나중에 `pipenv lock`으로 전체를 다시 풀면 그때의 해석 결과를 따릅니다. `pipenv upgrade` 명령이 있는 pipenv(2023.7 이상)가 필요하며, lock을 풀 때 pipenv가 가상환경을 만들 수 있습니다(패키지는 설치하지 않음). 실행 중인 가상환경(`VIRTUAL_ENV`)과 환경 변수 `PIPENV_PIPFILE`은 무시하고 분석한 폴더의 `Pipfile`을 쓰며, pyenv·asdf로 Python을 새로 설치하지 않습니다. git·경로로 지정된 의존성은 자동 수정하지 않습니다.
 - **Go 표준 라이브러리**는 `go.mod`의 `go`·`toolchain` 지시어 중 높은 버전을 기준으로 검사합니다. 실제 빌드에 쓰는 Go가 이보다 새 버전이면 이미 해결된 취약점이 표시될 수 있습니다. 수정은 `toolchain` 지시어를 올려 Go 1.21+가 빌드 시 그 버전 이상을 쓰도록 강제하는 방식입니다. CI 등에서 `GOTOOLCHAIN=local`로 고정 버전을 쓰면 그 환경의 Go를 직접 올려야 합니다.
 - yarn PnP의 `.pnp.cjs`, `pnpm-workspace.yaml`의 `overrides`는 다루지 않습니다.
 - 간접 의존성 강제(`overrides`/`resolutions`)는 해당 패키지의 **모든 사용처**에 적용됩니다. 메이저 버전이 다른 사본이 함께 쓰이는 경우 호환성을 확인하세요.
