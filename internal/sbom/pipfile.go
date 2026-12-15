@@ -205,12 +205,14 @@ func (PipfileLockParser) Parse(absPath, relPath string) (ParseResult, error) {
 	// pins into the others). It is reported once, as production if default
 	// has it, and as direct if any category holding it declares it.
 	directPin := map[string]bool{}
-	unpinned := map[string]bool{}
+	unpinned, pinned := map[string]bool{}, map[string]bool{}
 	for cat, entries := range lock {
 		for name, e := range entries {
 			n := NormalizePyPIName(name)
 			v := e.pinnedVersion()
-			if v == "" && e.Git == "" && e.Path == "" && e.File == "" {
+			if v != "" {
+				pinned[n] = true
+			} else if e.Git == "" && e.Path == "" && e.File == "" {
 				unpinned[n] = true
 			}
 			if direct(cat, n) {
@@ -227,6 +229,10 @@ func (PipfileLockParser) Parse(absPath, relPath string) (ParseResult, error) {
 			v := lock[cat][name].pinnedVersion()
 			c.add(n, v, directPin[n+"@"+v], cat != "default")
 		}
+	}
+	// Count names left out entirely (pinned in no category).
+	for n := range pinned {
+		delete(unpinned, n)
 	}
 	if len(unpinned) > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("%s: '=='로 고정되지 않은 패키지 %d개는 버전을 알 수 없어 분석에서 제외되었습니다", relPath, len(unpinned)))
