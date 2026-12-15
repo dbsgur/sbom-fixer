@@ -278,3 +278,94 @@ func TestPythonFixer_PipenvRefusesWithoutRunning(t *testing.T) {
 		t.Errorf("result = %+v", rep.Results[0])
 	}
 }
+
+func TestPipenvCategories(t *testing.T) {
+	lock := []byte(pipfileLockWith("2.19.0", "1.23", "7.0.0"))
+	decls, err := sbom.ParsePipfile([]byte(pipfileSimple + "\n[docs]\nRequests = \"*\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		r    Request
+		want []string
+	}{
+		// dev-only direct: never "default" (pipenv 2023.x would add it there)
+		{Request{Name: "pytest", Direct: true}, []string{"develop"}},
+		// declared in [docs] too, not locked there yet
+		{Request{Name: "requests", Direct: true}, []string{"default", "docs"}},
+		// transitive: only where it is locked
+		{Request{Name: "urllib3"}, []string{"default", "develop"}},
+		{Request{Name: "unknown"}, nil},
+	}
+	for _, c := range cases {
+		if got, err := pipenvCategories(lock, decls, c.r); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: categories = %v (%v), want %v", c.r.Name, got, err, c.want)
+		}
+	}
+	// Locked only in develop but now declared in [packages]: default first,
+	// so pipenv resolves it before constraining develop by it.
+	devOnly := []byte(`{"_meta": {}, "default": {}, "develop": {"rich": {"version": "==13.0.0"}}}`)
+	decls, _ = sbom.ParsePipfile([]byte("[packages]\nrich = \"*\"\n"))
+	if got, _ := pipenvCategories(devOnly, decls, Request{Name: "rich", Direct: true}); !reflect.DeepEqual(got, []string{"default", "develop"}) {
+		t.Errorf("order = %v", got)
+	}
+	// pipenv would split this name on --categories
+	odd := []byte(`{"_meta": {}, "default": {}, "my docs": {"rich": {"version": "==13.0.0"}}}`)
+	if _, err := pipenvCategories(odd, nil, Request{Name: "rich"}); err == nil {
+		t.Error("category with a space should be refused")
+	}
+	if got := pipenvUpgrade("pytest", nil); !reflect.DeepEqual(got, []string{"upgrade", "pytest", "--lock-only"}) {
+		t.Errorf("no categories: %v", got)
+	}
+}
+
+func TestPipenvEnvPinsProject(t *testing.T) {
+	env := strings.Join(pipenvEnv("/repo/api/Pipfile"), " ")
+	for _, want := range []string{"PIPENV_PIPFILE=/repo/api/Pipfile", "PIPENV_IGNORE_VIRTUALENVS=1", "PIPENV_DONT_USE_PYENV=1", "PIPENV_DONT_USE_ASDF=1", "PIPENV_YES=1"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env %q lacks %s", env, want)
+		}
+	}
+}
+
+func TestPipenvFailure(t *testing.T) {
+	cases := []struct {
+		out    string
+		direct bool
+		want   string
+		parent bool
+	}{
+		{"'pipenv' 명령을 찾을 수 없습니다. 설치되어 있고 PATH에 있는지 확인하세요.", false, "설치되어 있지 않거나", false},
+		{"Usage: pipenv [OPTIONS] COMMAND [ARGS]...\nError: No such command 'upgrade'.", false, "2023.7 이상", false},
+		{"Error: No such option: --categories", true, "2023.7 이상", false},
+		{"ResolutionFailure: ...", false, "pipenv 실행 실패", true},
+		{"ResolutionFailure: ...", true, "pipenv 실행 실패", false},
+	}
+	for _, c := range cases {
+		got := pipenvFailure(c.out, c.direct)
+		if !strings.Contains(got, c.want) || strings.Contains(got, "상위 패키지") != c.parent {
+			t.Errorf("%q direct=%v: %s", c.out, c.direct, got)
+		}
+	}
+}
+
+func TestPipfileUpgrade_RefusesUnsafeRewrite(t *testing.T) {
+	cases := map[string]string{
+		"quoted version key":      "[packages]\nrequests = {\"version\" = \"==2.19.0\"}\n",
+		"quoted key in sub-table": "[packages.requests]\n\"version\" = \"==2.19.0\"\n",
+		"declaration in a script": "[scripts]\nx = '''\n[packages]\nrequests = \"==1.0\"\n'''\n\n[packages]\nrequests = \"==2.19.0\"\n",
+		"version text in markers": "[packages]\nrequests = {markers = \"x, version = 'a'\", version = \"==2.19.0\"}\n",
+		"same name spelled twice": "[packages]\nRequests = \"==2.19.0\"\nrequests = \"==2.19.0\"\n",
+	}
+	for name, text := range cases {
+		decls, err := sbom.ParsePipfile([]byte(text))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		// The line-based rewrite gets these wrong; the re-parse check must refuse them.
+		out, _, err := pipfileUpgrade(text, decls, "requests", "2.33.0")
+		if err == nil || !strings.Contains(err.Error(), "안전하게 고치지 못해") {
+			t.Errorf("%s: err=%v, rewritten:\n%s", name, err, out)
+		}
+	}
+}
