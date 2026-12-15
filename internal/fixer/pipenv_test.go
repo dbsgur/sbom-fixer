@@ -369,3 +369,48 @@ func TestPipfileUpgrade_RefusesUnsafeRewrite(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonFixer_PipenvDevDeclaredHeldInDefault(t *testing.T) {
+	// urllib3 is declared only in [dev-packages] but requests also pulls it
+	// into default; requests' range keeps the runtime copy at 1.23.
+	pipfile := pipfileSimple + "urllib3 = \"==1.23\"\n"
+	lock := pipfileLockWith("2.19.0", "1.23", "7.0.0")
+	root := setup(t, map[string]string{"Pipfile": pipfile, "Pipfile.lock": lock})
+	run := &fakeRunner{} // pipenv succeeds but nothing moves
+	rep := NewService(run, PythonFixer{}).Apply(context.Background(), root, []Request{
+		{Ecosystem: "PyPI", Name: "urllib3", CurrentVersion: "1.23", TargetVersion: "2.8.0", Manifest: "Pipfile.lock", Direct: true},
+	}, nil)
+	if want := []string{"pipenv upgrade urllib3 --lock-only --categories default,develop"}; !reflect.DeepEqual(run.calls, want) {
+		t.Errorf("calls = %v", run.calls)
+	}
+	r := rep.Results[0]
+	if r.Success || !strings.Contains(r.Message, "[dev-packages]") || !strings.Contains(r.Message, "남아 있습니다") || !strings.Contains(r.Message, "상위 패키지") {
+		t.Errorf("result = %+v", r)
+	}
+
+	// A failing run gets the same hint.
+	root = setup(t, map[string]string{"Pipfile": pipfile, "Pipfile.lock": lock})
+	fail := &fakeRunner{handle: func(string, string) error { return errors.New("ResolutionFailure") }}
+	rep = NewService(fail, PythonFixer{}).Apply(context.Background(), root, []Request{
+		{Ecosystem: "PyPI", Name: "urllib3", CurrentVersion: "1.23", TargetVersion: "2.8.0", Manifest: "Pipfile.lock", Direct: true},
+	}, nil)
+	if !strings.Contains(rep.Results[0].Message, "상위 패키지") {
+		t.Errorf("failure result = %+v", rep.Results[0])
+	}
+
+	// Declared in [packages] itself: no parent hint.
+	root = setup(t, map[string]string{"Pipfile": pipfileSimple, "Pipfile.lock": lock})
+	rep = NewService(&fakeRunner{}, PythonFixer{}).Apply(context.Background(), root, []Request{
+		{Ecosystem: "PyPI", Name: "requests", CurrentVersion: "2.19.0", TargetVersion: "2.33.0", Manifest: "Pipfile.lock", Direct: true},
+	}, nil)
+	if strings.Contains(rep.Results[0].Message, "상위 패키지") {
+		t.Errorf("requests result = %+v", rep.Results[0])
+	}
+}
+
+func TestPipenvCategories_RefusesEmptyName(t *testing.T) {
+	lock := []byte(`{"_meta": {}, "default": {}, "": {"rich": {"version": "==13.0.0"}}}`)
+	if _, err := pipenvCategories(lock, nil, Request{Name: "rich"}); err == nil {
+		t.Error("empty category name should be refused")
+	}
+}
