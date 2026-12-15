@@ -67,8 +67,8 @@ func pipenvCategories(lock []byte, decls []sbom.PyRequirement, r Request) ([]str
 	})
 	for _, c := range cats {
 		// pipenv splits --categories on commas and spaces
-		if strings.ContainsAny(c, ", \t|") {
-			return nil, fmt.Errorf("pipenv 카테고리 이름 %q에 쉼표·공백이 있어 자동 수정하지 않습니다", c)
+		if c == "" || strings.ContainsAny(c, ", ") {
+			return nil, fmt.Errorf("pipenv 카테고리 이름 %q이(가) 비어 있거나 쉼표·공백을 포함해 자동 수정하지 않습니다", c)
 		}
 	}
 	return cats, nil
@@ -117,6 +117,7 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 	text := string(bk[pipfilePath])
 
 	results := make([]Result, len(g))
+	parentHeld := make([]bool, len(g)) // runtime copy is only reachable through parents
 	var ran []int
 	for _, i := range directFirst(g) {
 		r := g[i]
@@ -127,6 +128,7 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 			results[i].Message = err.Error()
 			continue
 		}
+		parentHeld[i] = r.Direct && slices.Contains(cats, "default") && !declaredIn(decls, r.Name, "packages")
 		args := pipenvUpgrade(r.Name, cats)
 		cmd := "pipenv " + strings.Join(args, " ")
 		how := "간접 의존성: " + cmd
@@ -148,7 +150,7 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 			how = cmd // marked direct but not in the Pipfile: upgrade within ranges
 		}
 		if out, err := ws.Run(dir, pipenvEnv(pipfilePath), "pipenv", args...); err != nil {
-			results[i].Message = pipenvFailure(out, r.Direct)
+			results[i].Message = pipenvFailure(out, r.Direct && !parentHeld[i])
 			// Undo this package only; earlier successful steps stay.
 			_ = os.WriteFile(pipfilePath, []byte(text), 0o644)
 			if prevLock != nil {
@@ -165,6 +167,24 @@ func fixPipenv(ws *Workspace, g []Request) []Result {
 		return results
 	}
 	verifyPyLock(sbom.PipfileLockParser{}, lockPath, g, ran, results, parentConstraintNote)
+	for _, i := range ran {
+		// Declared only outside [packages] but also pulled into default by
+		// other packages: those parents can hold the runtime copy back.
+		if parentHeld[i] && !results[i].Success && !strings.Contains(results[i].Message, parentConstraintNote) {
+			results[i].Message += ". " + parentConstraintNote
+		}
+	}
 	ws.RecordChanged(bk)
 	return results
+}
+
+// declaredIn reports whether the Pipfile declares name in section.
+func declaredIn(decls []sbom.PyRequirement, name, section string) bool {
+	want := sbom.NormalizePyPIName(name)
+	for _, d := range decls {
+		if d.Name == want && d.Section == section {
+			return true
+		}
+	}
+	return false
 }
