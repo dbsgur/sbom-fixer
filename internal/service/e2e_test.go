@@ -8,6 +8,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -116,6 +117,19 @@ func TestE2E_ScanFixRescan(t *testing.T) {
 		}
 	}
 
+	pipenvDefault := func() map[string]json.RawMessage {
+		var lock struct{ Default map[string]json.RawMessage }
+		data, err := os.ReadFile(filepath.Join(root, "ml-pipenv", "Pipfile.lock"))
+		if err == nil {
+			err = json.Unmarshal(data, &lock)
+		}
+		if err != nil || lock.Default == nil {
+			t.Fatalf("ml-pipenv/Pipfile.lock: %v", err)
+		}
+		return lock.Default
+	}
+	defaultBefore := pipenvDefault()
+
 	fr, err := svc.Fix(ctx, root, reqs, logf(t))
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +141,18 @@ func TestE2E_ScanFixRescan(t *testing.T) {
 	}
 	if fr.Rescan == nil {
 		t.Fatal("rescan missing")
+	}
+	// Fixing the dev-only pytest must not add it (or its own dependencies)
+	// to the runtime ("default") pins. New runtime dependencies of upgraded
+	// packages (charset-normalizer for requests) are expected there.
+	if _, ok := defaultBefore["pytest"]; ok {
+		t.Fatal("fixture: pytest must be dev-only")
+	}
+	after := pipenvDefault()
+	for _, name := range []string{"pytest", "pluggy", "iniconfig"} {
+		if _, ok := after[name]; ok {
+			t.Errorf("pipenv fix added dev-only %s to Pipfile.lock default", name)
+		}
 	}
 	for _, f := range fr.Rescan.Findings {
 		if f.Fixable && !skipFix[f.Component.Manifest] {
