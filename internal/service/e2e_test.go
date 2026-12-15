@@ -129,6 +129,9 @@ func TestE2E_ScanFixRescan(t *testing.T) {
 		return lock.Default
 	}
 	defaultBefore := pipenvDefault()
+	if _, ok := defaultBefore["pytest"]; ok {
+		t.Fatal("fixture: pytest must be dev-only")
+	}
 
 	fr, err := svc.Fix(ctx, root, reqs, logf(t))
 	if err != nil {
@@ -145,9 +148,6 @@ func TestE2E_ScanFixRescan(t *testing.T) {
 	// Fixing the dev-only pytest must not add it (or its own dependencies)
 	// to the runtime ("default") pins. New runtime dependencies of upgraded
 	// packages (charset-normalizer for requests) are expected there.
-	if _, ok := defaultBefore["pytest"]; ok {
-		t.Fatal("fixture: pytest must be dev-only")
-	}
 	after := pipenvDefault()
 	for _, name := range []string{"pytest", "pluggy", "iniconfig"} {
 		if _, ok := after[name]; ok {
