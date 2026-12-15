@@ -2,6 +2,7 @@ package sbom
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -239,6 +240,22 @@ func TestPipfileLockParser_DirectWhenSharedPin(t *testing.T) {
 		"requests@2.31.0": {true, false},
 		"urllib3@1.26.0":  {true, false},
 	})
+}
+
+func TestPipfileLockParser_UnpinnedCountsNamesPinnedNowhere(t *testing.T) {
+	// requests is pinned (and analysed) in default; the loose develop entry
+	// must not be reported as excluded. Only "loose" is.
+	lock := `{"_meta": {},
+	  "default": {"requests": {"version": "==2.19.0"}},
+	  "develop": {"requests": {"version": ">=2.0"}, "loose": {"version": ">=1.0"}}}`
+	root := writeFiles(t, map[string]string{"Pipfile.lock": lock})
+	res, err := PipfileLockParser{}.Parse(filepath.Join(root, "Pipfile.lock"), "Pipfile.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "패키지 1개") {
+		t.Errorf("warnings = %v", res.Warnings)
+	}
 }
 
 func TestPipfileLockParser_Warnings(t *testing.T) {
