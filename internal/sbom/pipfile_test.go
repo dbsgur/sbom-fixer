@@ -164,6 +164,7 @@ func TestPipfileCheck(t *testing.T) {
 		"with Pipfile.lock":     {map[string]string{"Pipfile": pipfileSample, "Pipfile.lock": "{}"}, false},
 		"with requirements":     {map[string]string{"Pipfile": pipfileSample, "requirements.txt": ""}, false},
 		"no packages":           {map[string]string{"Pipfile": "[requires]\npython_version = \"3.12\"\n"}, false},
+		"broken Pipfile":        {map[string]string{"Pipfile": "[packages\nrequests = '*'\n"}, true},
 	}
 	for name, tc := range cases {
 		root := writeFiles(t, tc.files)
@@ -179,6 +180,93 @@ func TestPyprojectCheck_PipfileLockCounts(t *testing.T) {
 	res, _ := PyprojectCheck{}.Parse(filepath.Join(root, "pyproject.toml"), "pyproject.toml")
 	if len(res.Warnings) != 0 {
 		t.Errorf("pyproject next to Pipfile.lock should not warn: %v", res.Warnings)
+	}
+}
+
+func TestPyprojectCheck_DefersToPipfile(t *testing.T) {
+	// pyproject.toml + Pipfile, no lock: PipfileCheck warns (about pipenv), not this check.
+	root := writeFiles(t, map[string]string{"pyproject.toml": poetryPyproject, "Pipfile": pipfileSample})
+	res, _ := PyprojectCheck{}.Parse(filepath.Join(root, "pyproject.toml"), "pyproject.toml")
+	if len(res.Warnings) != 0 {
+		t.Errorf("pyproject next to a Pipfile should not warn: %v", res.Warnings)
+	}
+	// A Pipfile without packages does not hide the pyproject warning.
+	root = writeFiles(t, map[string]string{"pyproject.toml": poetryPyproject, "Pipfile": "[requires]\npython_version = \"3.12\"\n"})
+	res, _ = PyprojectCheck{}.Parse(filepath.Join(root, "pyproject.toml"), "pyproject.toml")
+	if len(res.Warnings) != 1 {
+		t.Errorf("warnings = %v", res.Warnings)
+	}
+}
+
+func TestPipfileLockParser_DirectPerCategory(t *testing.T) {
+	// werkzeug is declared only in [dev-packages]; in "default" it comes in
+	// through flask, so that copy is transitive.
+	pipfile := "[packages]\nflask = \"*\"\n\n[dev-packages]\nwerkzeug = \"*\"\n\n[docs]\nsphinx = \"*\"\n"
+	lock := `{"_meta": {},
+	  "default": {"flask": {"version": "==2.0.0"}, "werkzeug": {"version": "==2.0.0"}},
+	  "develop": {"werkzeug": {"version": "==2.1.0"}, "flask": {"version": "==2.0.1"}},
+	  "docs":    {"sphinx": {"version": "==7.0.0"}, "werkzeug": {"version": "==2.2.0"}}}`
+	root := writeFiles(t, map[string]string{"Pipfile": pipfile, "Pipfile.lock": lock})
+	res, err := PipfileLockParser{}.Parse(filepath.Join(root, "Pipfile.lock"), "Pipfile.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPyComponents(t, res.Components, map[string][2]bool{
+		"flask@2.0.0":    {true, false},
+		"werkzeug@2.0.0": {false, false}, // dev declaration does not make the runtime copy direct
+		"werkzeug@2.1.0": {true, true},
+		"flask@2.0.1":    {true, true}, // [packages] also constrains develop
+		"sphinx@7.0.0":   {true, true},
+		"werkzeug@2.2.0": {false, true}, // only declared in [dev-packages], not [docs]
+	})
+}
+
+func TestPipfileLockParser_DirectWhenSharedPin(t *testing.T) {
+	// urllib3 is declared only in [dev-packages] and also pulled into default
+	// at the same version (pipenv copies default's pins into develop). The
+	// single reported component must stay direct so that the fixer rewrites
+	// the [dev-packages] pin that holds it back.
+	pipfile := "[packages]\nrequests = \"*\"\n\n[dev-packages]\nurllib3 = \"==1.26.0\"\n"
+	lock := `{"_meta": {},
+	  "default": {"requests": {"version": "==2.31.0"}, "urllib3": {"version": "==1.26.0"}},
+	  "develop": {"urllib3": {"version": "==1.26.0"}}}`
+	root := writeFiles(t, map[string]string{"Pipfile": pipfile, "Pipfile.lock": lock})
+	res, err := PipfileLockParser{}.Parse(filepath.Join(root, "Pipfile.lock"), "Pipfile.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPyComponents(t, res.Components, map[string][2]bool{
+		"requests@2.31.0": {true, false},
+		"urllib3@1.26.0":  {true, false},
+	})
+}
+
+func TestPipfileLockParser_Warnings(t *testing.T) {
+	lock := `{"_meta": {}, "pipfile-spec": 6,
+	  "default": {"requests": {"version": "==2.19.0"}, "loose": {"version": ">=1.0"}, "nover": {},
+	              "mylib": {"path": "."}, "pinned3": {"version": "=== 1.0"}}}`
+	for name, tc := range map[string]struct {
+		pipfile string
+		warns   int
+	}{
+		"valid Pipfile":  {"[packages]\nrequests = \"*\"\n", 1}, // unpinned only
+		"broken Pipfile": {"[packages\nrequests = '*'\n", 2},
+	} {
+		root := writeFiles(t, map[string]string{"Pipfile": tc.pipfile, "Pipfile.lock": lock})
+		res, err := PipfileLockParser{}.Parse(filepath.Join(root, "Pipfile.lock"), "Pipfile.lock")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err) // a non-object top-level key is skipped
+		}
+		if len(res.Warnings) != tc.warns {
+			t.Errorf("%s: warnings = %v", name, res.Warnings)
+		}
+		m := byName(res.Components)
+		if len(m) != 2 || m["pinned3@1.0"].Name == "" {
+			t.Errorf("%s: components = %v", name, m)
+		}
+		if direct := m["requests@2.19.0"].Direct; direct != (name == "valid Pipfile") {
+			t.Errorf("%s: requests direct = %v", name, direct)
+		}
 	}
 }
 
